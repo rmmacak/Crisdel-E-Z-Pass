@@ -7,7 +7,7 @@ name: Build and deploy Python app to Azure Web App - Crisdel-toll-dashboard
 on:
   push:
     branches:
-      - main
+      - 'main'
   workflow_dispatch:
 
 jobs:
@@ -63,9 +63,9 @@ jobs:
       - name: Login to Azure
         uses: azure/login@v2
         with:
-          client-id: ${{ secrets.AZUREAPPSERVICE_CLIENTID_25C218B4B8DC41799BC0B9387DD4ECB2 }}
-          tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_6BC8D7E4DC0546EF8A70DD1706D8C0F6 }}
-          subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_5FE0BEDFC2CE441C94DEB4F7520F2868 }}
+          client-id: ${{ secrets.AZUREAPPSERVICE_CLIENTID_05F55ED93D794477BDF17FD5D4CB7F0B }}
+          tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_7B6E8B07CFFB46DAAB5DE7DDE7EE9DDE }}
+          subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_90972B6A7D85437E862F435F0C9E26C1 }}
 
       - name: 'Deploy to Azure Web App'
         uses: azure/webapps-deploy@v3
