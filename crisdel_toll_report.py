@@ -80,8 +80,15 @@ def norm_plate(p):
 
 
 def norm_id(x):
-    if x is None or isinstance(x, float):
+    if x is None:
         return None
+    if isinstance(x, float):
+        # Excel stores long numeric IDs as numbers, which pandas reads as
+        # floats (e.g. 1223293410102.0). NaN means blank; anything else is a
+        # real ID and must be kept.
+        if x != x:
+            return None
+        x = int(x) if x == int(x) else x
     x = str(x).strip()
     x = re.sub(r'[^0-9A-Za-z]', '', x)
     return x if x else None
@@ -167,13 +174,19 @@ def match_vehicle(raw_value, source, by_plate, by_ez, by_sp, sp_list):
             return by_sp[idnorm], 'sunpass id (exact)'
         # PDF transponder IDs are sometimes a prefix of a longer equipment-list
         # value (extra check digit), or off by leading zeros.
+        # Equipment-list SunPass IDs often carry one extra trailing digit
+        # (13 vs the PDF's 12), and Excel drops leading zeros on numeric
+        # cells, so also compare with leading zeros stripped.
+        idz = idnorm.lstrip('0')
         for sp_norm, rec in sp_list:
             if sp_norm == idnorm:
                 return rec, 'sunpass id (exact)'
             if len(idnorm) >= 8 and len(sp_norm) >= 8:
                 if sp_norm.startswith(idnorm) or idnorm.startswith(sp_norm):
                     return rec, 'sunpass id (prefix)'
-                if sp_norm.lstrip('0') == idnorm.lstrip('0') and idnorm.lstrip('0'):
+                spz = sp_norm.lstrip('0')
+                if idz and spz and len(idz) >= 8 and len(spz) >= 8 and (
+                        spz == idz or spz.startswith(idz) or idz.startswith(spz)):
                     return rec, 'sunpass id (zero-pad)'
 
     p = norm_plate(raw)
