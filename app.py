@@ -204,20 +204,40 @@ with tab_generate:
                 progress_lines.append(msg)
                 status.info("\n\n".join(progress_lines[-4:]))
 
-            with st.spinner("Processing..."):
-                df = ctr.build_combined_dataframe(
-                    ez_path, sp_path, mapping_path,
-                    fraud_threshold=threshold, progress_cb=log,
-                )
-                wb = ctr.build_workbook(df, fraud_threshold=threshold)
+            succeeded = False
+            try:
+                with st.spinner("Processing..."):
+                    df = ctr.build_combined_dataframe(
+                        ez_path, sp_path, mapping_path,
+                        fraud_threshold=threshold, progress_cb=log,
+                    )
+                    wb = ctr.build_workbook(df, fraud_threshold=threshold)
 
-                # Serialize once, reuse the same bytes for both the archive
-                # copy and the download button.
-                buf = io.BytesIO()
-                wb.save(buf)
-                workbook_bytes = buf.getvalue()
-                archive_entry = ctr.save_report_to_archive(workbook_bytes, df, fraud_threshold=threshold)
-                buf.seek(0)
+                    # Serialize once, reuse the same bytes for both the
+                    # archive copy and the download button.
+                    buf = io.BytesIO()
+                    wb.save(buf)
+                    workbook_bytes = buf.getvalue()
+                    archive_entry = ctr.save_report_to_archive(workbook_bytes, df, fraud_threshold=threshold)
+                    buf.seek(0)
+                succeeded = True
+            except ctr.NoTransactionsFoundError as e:
+                status.empty()
+                st.error(str(e))
+            except Exception as e:
+                # Safety net for any other unexpected parsing/build failure --
+                # show a plain message instead of a raw traceback, since this
+                # page is used by people who aren't going to read a stack trace.
+                status.empty()
+                st.error(
+                    f"Something went wrong while generating the report: {e}\n\n"
+                    "If this keeps happening, the PDF's format may have changed, "
+                    "or the file may be corrupted -- try re-downloading the "
+                    "statement from E-ZPass/SunPass and uploading it again."
+                )
+
+        if not succeeded:
+            st.stop()
 
         status.empty()
         st.success(f"Report generated and saved to Report History as \u201c{archive_entry['period_label']}\u201d.")

@@ -27,6 +27,17 @@ DEFAULT_LOGO_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'as
 ARCHIVE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'reports_archive')
 ARCHIVE_INDEX = os.path.join(ARCHIVE_DIR, 'index.json')
 
+
+class NoTransactionsFoundError(Exception):
+    """Raised when a statement PDF parses without a crash but yields zero
+    transaction rows. This happens for files that look like a PDF but don't
+    match the expected layout -- a scanned/image-only statement (no real
+    text layer for PyMuPDF to read), a reordered or newer statement format
+    from the toll agency, an unrelated PDF, or the E-ZPass and SunPass
+    files accidentally swapped between upload boxes. Carries a message
+    that's safe to show directly to the end user."""
+    pass
+
 # Both E-ZPass and SunPass statements use real drawn grid lines for their
 # tables. PyMuPDF's table finder is a compiled-C implementation, which is
 # meaningfully faster than pure-Python table detection for statements this
@@ -172,6 +183,81 @@ def match_vehicle(raw_value, source, by_plate, by_ez, by_sp, sp_list):
     return None, 'unmatched'
 
 
+
+# ---------------------------------------------------------------------------
+# Fast PDF table reader
+# ---------------------------------------------------------------------------
+# Both statements draw their tables with real grid lines. PyMuPDF's generic
+# find_tables() works but costs ~0.8s per page (about 4 minutes for a month's
+# statements on a fast machine, far longer on a small Azure plan -- long
+# enough that the browser connection can drop mid-run). Instead we read the
+# drawn lines directly (a few ms/page), rebuild the grid, and drop each word
+# into its cell. Output is the same list-of-rows shape find_tables().extract()
+# returns, and find_tables() is kept as an automatic fallback.
+def _cluster(vals, tol=1.5):
+    vals = sorted(vals)
+    out = []
+    for v in vals:
+        if out and v - out[-1][-1] <= tol:
+            out[-1].append(v)
+        else:
+            out.append([v])
+    return [sum(g) / len(g) for g in out]
+
+
+def _grid_rows(page):
+    """Return table rows for a page as a list of lists of strings, or []."""
+    xs, ys = [], []
+    # SunPass statements are landscape pages stored rotated 90 degrees; map
+    # everything into the orientation a person sees so rows are rows.
+    rot = page.rotation_matrix if page.rotation else None
+    for d in page.get_drawings():
+        r = d['rect'] * rot if rot else d['rect']
+        if r.width <= 1.5 and r.height > 5:
+            xs.append((r.x0 + r.x1) / 2)
+        elif r.height <= 1.5 and r.width > 5:
+            ys.append((r.y0 + r.y1) / 2)
+    xs, ys = _cluster(xs), _cluster(ys)
+    if len(xs) < 3 or len(ys) < 2:
+        return []
+    from bisect import bisect_right
+    cells = {}
+    for x0, y0, x1, y1, word, *_ in page.get_text("words"):
+        if rot:
+            x0, y0, x1, y1 = pymupdf.Rect(x0, y0, x1, y1) * rot
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        c, r = bisect_right(xs, cx) - 1, bisect_right(ys, cy) - 1
+        if c < 0 or r < 0 or c >= len(xs) - 1 or r >= len(ys) - 1:
+            continue
+        cells.setdefault((r, c), []).append((y0, x0, word))
+    rows = []
+    for r in range(len(ys) - 1):
+        row = []
+        for c in range(len(xs) - 1):
+            items = sorted(cells.get((r, c), []))
+            lines, last_y = [], None
+            for y0, x0, word in items:
+                if last_y is None or y0 - last_y > 2:
+                    lines.append([])
+                    last_y = y0
+                lines[-1].append((x0, word))
+            row.append('\n'.join(' '.join(w for _, w in sorted(ln)) for ln in lines))
+        rows.append(row)
+    return rows
+
+
+def _page_tables(page, header_marker):
+    """Yield each table (list of rows) on the page whose header row contains
+    header_marker. Fast grid reader first, find_tables() as fallback."""
+    rows = _grid_rows(page)
+    if rows and header_marker in ' '.join(rows[0]):
+        yield rows
+        return
+    for table in page.find_tables():
+        data = table.extract()
+        if data and data[0] and header_marker in ' '.join([h or '' for h in data[0]]):
+            yield data
+
 # ---------------------------------------------------------------------------
 # 2. Parse E-ZPass PDF
 # ---------------------------------------------------------------------------
@@ -180,13 +266,7 @@ def parse_ezpass(path):
     doc = pymupdf.open(path)
     try:
         for page in doc:
-            for table in page.find_tables():
-                data = table.extract()
-                if not data:
-                    continue
-                header = data[0]
-                if not header or 'TAG # / PLATE' not in ' '.join([h or '' for h in header]):
-                    continue
+            for data in _page_tables(page, 'TAG # / PLATE'):
                 for row in data[1:]:
                     if not row or len(row) < 12:
                         continue
@@ -225,13 +305,7 @@ def parse_sunpass(path):
     doc = pymupdf.open(path)
     try:
         for page in doc:
-            for table in page.find_tables():
-                data = table.extract()
-                if not data:
-                    continue
-                header = data[0]
-                if not header or 'TRANSPONDER' not in ' '.join([h or '' for h in header]):
-                    continue
+            for data in _page_tables(page, 'TRANSPONDER'):
                 for row in data[1:]:
                     if not row or len(row) < 12:
                         continue
@@ -282,9 +356,25 @@ def build_combined_dataframe(ezpass_pdf_path, sunpass_pdf_path, mapping_xlsx_pat
 
     log("Parsing E-ZPass PDF (this can take a minute for large statements)...")
     ez_records = parse_ezpass(ezpass_pdf_path)
+    if not ez_records:
+        raise NoTransactionsFoundError(
+            "Couldn't find any transactions in the E-ZPass PDF. This usually means either: "
+            "the file is a scanned image rather than a real PDF statement (no selectable text), "
+            "the statement's table layout doesn't match what this tool expects (E-ZPass may "
+            "have changed their format), or the files were uploaded into the wrong boxes "
+            "(double-check this one is actually the E-ZPass file, not SunPass)."
+        )
 
     log("Parsing SunPass PDF (this can take a minute for large statements)...")
     sp_records = parse_sunpass(sunpass_pdf_path)
+    if not sp_records:
+        raise NoTransactionsFoundError(
+            "Couldn't find any transactions in the SunPass PDF. This usually means either: "
+            "the file is a scanned image rather than a real PDF statement (no selectable text), "
+            "the statement's table layout doesn't match what this tool expects (SunPass may "
+            "have changed their format), or the files were uploaded into the wrong boxes "
+            "(double-check this one is actually the SunPass file, not E-ZPass)."
+        )
 
     log(f"Matching {len(ez_records) + len(sp_records):,} transactions to vehicles...")
     all_records = ez_records + sp_records

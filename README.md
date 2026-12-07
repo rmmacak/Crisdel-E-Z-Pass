@@ -170,6 +170,15 @@ If you want to change what gets flagged, either:
   marking each stage (mapping load -> PDF parsing -> matching -> Excel
   build) so you can find what to change.
 
+## Speed
+
+PDF statements are read by rebuilding each page's drawn table grid directly
+(a few milliseconds per page) instead of PyMuPDF's general-purpose table
+finder, which was ~100x slower. A full month (E-ZPass + SunPass, ~335 pages)
+now generates in seconds. If a statement's layout ever changes enough that
+the fast reader doesn't recognise it, it automatically falls back to the
+slower table finder rather than failing.
+
 ## If the PDF layout ever changes
 
 E-ZPass and SunPass occasionally tweak their statement format. If a new
